@@ -14,5 +14,6 @@ alert.jpg
 *.jpg
 *.png
 
+# Ignore virtual environment
+.venv/
 known_faces/
-

@@ -1,63 +1,75 @@
-import os
 import cv2
+import os
 import time
-from dotenv import load_dotenv
 import requests
+import certifi
+from dotenv import load_dotenv
 
 # ---------------------------
 # Load environment variables
 # ---------------------------
 load_dotenv()
 
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+# ---------------------------
+# Telegram configuration
+# ---------------------------
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")   # ✅ fixed to match .env
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+
+# ✅ Debug print (safe, masked)
+print(f"🔑 TELEGRAM_BOT_TOKEN loaded: {'Yes' if TOKEN else 'No'}")
+print(f"💬 TELEGRAM_CHAT_ID loaded: {CHAT_ID if CHAT_ID else 'Not set'}")
+
+if TOKEN:
+    print(f"🔒 Token starts with: {TOKEN[:6]}... (masked)")
 
 # ---------------------------
-# Save detections with timestamp
+# Telegram send function
 # ---------------------------
-def log_detection(name_with_confidence):
-    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    log_entry = f"[{timestamp}] {name_with_confidence}\n"
-
-    with open("detections.log", "a") as log_file:
-        log_file.write(log_entry)
-
-    print(f"📝 Logged detection: {log_entry.strip()}")
-
-# ---------------------------
-# Send Telegram notification
-# ---------------------------
-def send_notification(name_with_confidence, frame):
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        print("⚠️ Telegram credentials missing. Skipping notification.")
+def send_notification(name, frame=None):
+    """
+    Sends a Telegram notification with optional image.
+    """
+    if not TOKEN or not CHAT_ID:
+        print("⚠️ Telegram credentials not set in .env")
         return
+
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    message = f"👤 Detected: {name} at {time.strftime('%Y-%m-%d %H:%M:%S')}"
 
     try:
         # Send text message
-        text_url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-        message = f"🚨 Detected: {name_with_confidence}"
-        text_resp = requests.post(text_url, data={"chat_id": TELEGRAM_CHAT_ID, "text": message})
-        text_result = text_resp.json()
+        requests.post(
+            url,
+            data={"chat_id": CHAT_ID, "text": message},
+            timeout=10,
+            verify=certifi.where()
+        )
 
-        if not text_result.get("ok"):
-            print(f"⚠️ Failed to send text message: {text_result}")
-            return
+        # Send image if frame is provided
+        if frame is not None:
+            _, buffer = cv2.imencode(".jpg", frame)
+            files = {"photo": ("frame.jpg", buffer.tobytes(), "image/jpeg")}
+            requests.post(
+                f"https://api.telegram.org/bot{TOKEN}/sendPhoto",
+                data={"chat_id": CHAT_ID},
+                files=files,
+                timeout=10,
+                verify=certifi.where()
+            )
 
-        # Save frame to send as image
-        img_path = "alert.jpg"
-        cv2.imwrite(img_path, frame)
-
-        # Send image
-        photo_url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto"
-        with open(img_path, "rb") as photo:
-            photo_resp = requests.post(photo_url, data={"chat_id": TELEGRAM_CHAT_ID}, files={"photo": photo})
-        photo_result = photo_resp.json()
-
-        if not photo_result.get("ok"):
-            print(f"⚠️ Failed to send photo: {photo_result}")
-            return
-
-        print(f"📲 Notification sent successfully: {name_with_confidence}")
+        print(f"📩 Notification sent: {name}")
 
     except Exception as e:
         print(f"⚠️ Exception while sending Telegram notification: {e}")
+
+# ---------------------------
+# Local logging
+# ---------------------------
+def log_detection(name):
+    """
+    Logs detections to detections.log file.
+    """
+    with open("detections.log", "a") as f:
+        f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {name}\n")
+    print(f"📝 Logged detection: [{time.strftime('%Y-%m-%d %H:%M:%S')}] {name}")

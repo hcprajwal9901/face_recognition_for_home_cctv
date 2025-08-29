@@ -1,42 +1,85 @@
 import os
-import face_recognition
 import cv2
+import dlib
 import pickle
+import numpy as np
+from dotenv import load_dotenv
 
+# ---------------------------
+# Load environment variables
+# ---------------------------
+load_dotenv()
+SHAPE_PREDICTOR_PATH = os.getenv("SHAPE_PREDICTOR")
+FACE_RECOG_MODEL_PATH = os.getenv("FACE_RECOGNITION_MODEL")
+
+if not SHAPE_PREDICTOR_PATH or not os.path.exists(SHAPE_PREDICTOR_PATH):
+    print(f"❌ Missing or invalid SHAPE_PREDICTOR path: {SHAPE_PREDICTOR_PATH}")
+    exit()
+
+if not FACE_RECOG_MODEL_PATH or not os.path.exists(FACE_RECOG_MODEL_PATH):
+    print(f"❌ Missing or invalid FACE_RECOGNITION_MODEL path: {FACE_RECOG_MODEL_PATH}")
+    exit()
+
+# ---------------------------
+# Load models
+# ---------------------------
+print("🔄 Loading dlib models...")
+shape_predictor = dlib.shape_predictor(SHAPE_PREDICTOR_PATH)
+face_encoder = dlib.face_recognition_model_v1(FACE_RECOG_MODEL_PATH)
+face_detector = dlib.get_frontal_face_detector()
+print("✅ Models loaded successfully.")
+
+# ---------------------------
+# Prepare dataset
+# ---------------------------
 DATASET_DIR = "known_faces"
-ENCODINGS_PATH = "encodings.pkl"
+encodings = []
+names = []
 
-def train_faces():
-    known_encodings = []
-    known_names = []
+print("📂 Scanning dataset...")
+for person_name in os.listdir(DATASET_DIR):
+    person_dir = os.path.join(DATASET_DIR, person_name)
+    if not os.path.isdir(person_dir):
+        continue
 
-    for person_name in os.listdir(DATASET_DIR):
-        person_folder = os.path.join(DATASET_DIR, person_name)
-        if not os.path.isdir(person_folder):
+    print(f"➡ Processing {person_name}...")
+
+    for filename in os.listdir(person_dir):
+        filepath = os.path.join(person_dir, filename)
+        img = cv2.imread(filepath)
+
+        if img is None:
+            print(f"⚠ Could not read {filepath}")
             continue
 
-        print(f"[INFO] Processing {person_name}...")
-        for filename in os.listdir(person_folder):
-            file_path = os.path.join(person_folder, filename)
-            image = cv2.imread(file_path)
-            if image is None:
-                print(f"⚠️ Skipping {file_path}, not readable")
-                continue
+        rgb_img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
-            rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-            boxes = face_recognition.face_locations(rgb, model="hog")
-            encodings = face_recognition.face_encodings(rgb, boxes)
+        # Detect faces
+        detections = face_detector(rgb_img, 1)
 
-            for encoding in encodings:
-                known_encodings.append(encoding)
-                known_names.append(person_name)
+        if len(detections) == 0:
+            print(f"⚠ No face found in {filename}")
+            continue
 
-    # Save encodings to pickle file
-    print(f"[INFO] Saving encodings to {ENCODINGS_PATH}...")
-    data = {"encodings": known_encodings, "names": known_names}
-    with open(ENCODINGS_PATH, "wb") as f:
-        pickle.dump(data, f)
+        for det in detections:
+            shape = shape_predictor(rgb_img, det)
 
-    print("✅ Training complete!")
-if __name__ == "__main__":
-    train_faces()
+            # Multiple jitters → more robust encoding
+            face_desc = face_encoder.compute_face_descriptor(rgb_img, shape, num_jitters=5)
+            encoding = np.array(face_desc)
+
+            encodings.append(encoding)
+            names.append(person_name)
+
+    print(f"✅ {person_name}: {names.count(person_name)} encodings saved")
+
+# ---------------------------
+# Save encodings
+# ---------------------------
+data = {"encodings": encodings, "names": names}
+
+with open("encodings.pkl", "wb") as f:
+    pickle.dump(data, f)
+
+print(f"\n💾 Training complete. Saved {len(encodings)} encodings for {len(set(names))} people.")
+print("✅ Encodings saved to encodings.pkl")

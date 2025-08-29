@@ -4,17 +4,18 @@ import numpy as np
 import pickle
 import os
 import time
-from dotenv import load_dotenv
-from utils import send_notification, log_detection
+from dotenv import load_dotenv, set_key
 
 # ---------------------------
 # Load environment variables
 # ---------------------------
-load_dotenv()
+ENV_PATH = ".env"
+load_dotenv(ENV_PATH)
 
 CAMERA_URL = os.getenv("CAMERA_URL", 0)
 SHAPE_PREDICTOR_PATH = os.getenv("SHAPE_PREDICTOR")
 FACE_RECOG_MODEL_PATH = os.getenv("FACE_RECOGNITION_MODEL")
+
 if not SHAPE_PREDICTOR_PATH or not os.path.exists(SHAPE_PREDICTOR_PATH):
     print(f"❌ Missing or invalid SHAPE_PREDICTOR path: {SHAPE_PREDICTOR_PATH}")
     exit()
@@ -42,8 +43,8 @@ if not os.path.exists("encodings.pkl"):
 with open("encodings.pkl", "rb") as f:
     data = pickle.load(f)
 
-known_encodings = data["encodings"]
-known_names = data["names"]
+known_encodings = np.array(data["encodings"])
+known_names = np.array(data["names"])
 
 print(f"📂 Total known faces loaded: {len(known_names)}")
 
@@ -58,12 +59,14 @@ if not video_capture.isOpened():
     exit()
 
 print("✅ CCTV Face Recognition started. Press 'q' to exit.")
+print("🎛️ Use UP/DOWN arrows to adjust threshold in real-time.")
 
 # ---------------------------
-# Cooldown system
+# Settings
 # ---------------------------
-ALERT_COOLDOWN = 120   # 2 minutes
+ALERT_COOLDOWN = 60  # 1 minute
 last_alert_time = {}
+threshold = float(os.getenv("THRESHOLD", 0.6))  # Load from env if exists
 
 # ---------------------------
 # Helper: Safe face encoding
@@ -77,27 +80,26 @@ def safe_face_encodings(frame, face_locations):
     return encodings
 
 # ---------------------------
-# Helper: Compute match & confidence
+# Helper: Recognize face
 # ---------------------------
-def recognize_face(face_encoding):
+def recognize_face(face_encoding, threshold):
     if len(known_encodings) == 0:
         return "Unknown", 0.0
 
-    # Compute distances to all known encodings
     distances = np.linalg.norm(known_encodings - face_encoding, axis=1)
     min_index = np.argmin(distances)
     min_distance = distances[min_index]
 
-    if min_distance <= 0.6:  # Threshold
-        confidence = max(0.0, (1 - min_distance / 0.6)) * 100  # Convert to %
-        return known_names[min_index], confidence
+    if min_distance <= threshold:
+        name = known_names[min_index]
+        confidence = max(0.0, (1 - min_distance / threshold)) * 100
+        return name, confidence
     else:
         return "Unknown", 0.0
 
 # ---------------------------
 # Main loop
 # ---------------------------
-
 while True:
     ret, frame = video_capture.read()
     if not ret:
@@ -116,12 +118,13 @@ while True:
 
     results = []
     for face_encoding in face_encodings:
-        name, confidence = recognize_face(face_encoding)
+        name, confidence = recognize_face(face_encoding, threshold)
         results.append((name, confidence))
 
     # Draw results
     for face_rect, (name, confidence) in zip(face_locations, results):
-        left, top, right, bottom = (face_rect.left()*4, face_rect.top()*4, face_rect.right()*4, face_rect.bottom()*4)
+        left, top, right, bottom = (face_rect.left()*5, face_rect.top()*5,
+                                    face_rect.right()*5, face_rect.bottom()*5)
         color = (0, 255, 0) if name != "Unknown" else (0, 0, 255)
         cv2.rectangle(frame, (left, top), (right, bottom), color, 2)
         cv2.rectangle(frame, (left, bottom - 35), (right, bottom), color, cv2.FILLED)
@@ -135,15 +138,30 @@ while True:
     for (name, confidence) in results:
         last_time = last_alert_time.get(name, 0)
         if current_time - last_time > ALERT_COOLDOWN:
-            log_detection(f"{name} ({confidence:.2f}%)")   # ✅ log with confidence
-            send_notification(f"{name} ({confidence:.2f}%)", frame)  # ✅ notify with confidence
+            from utils import send_notification, log_detection
+            log_detection(f"{name} ({confidence:.2f}%)")
+            send_notification(f"{name} ({confidence:.2f}%)", frame)
             last_alert_time[name] = current_time
 
     # Show live view
-    cv2.imshow("CCTV Face Recognition: press 'q' to exit", frame)
+    display_frame = cv2.resize(frame, (640, 360))
+    cv2.putText(display_frame, f"Threshold: {threshold:.2f}", (10, 25),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+    cv2.imshow("CCTV Face Recognition (press 'q' to exit)", display_frame)
 
-    if cv2.waitKey(1) & 0xFF == ord("q"):
+    # Key controls
+    key = cv2.waitKey(1) & 0xFF
+    if key == ord("q"):
+        # Save threshold to .env before quitting
+        set_key(ENV_PATH, "THRESHOLD", str(round(threshold, 2)))
+        print(f"💾 Saved threshold {threshold:.2f} to {ENV_PATH}")
         break
+    elif key == 82:  # UP arrow
+        threshold = min(1.0, threshold + 0.05)
+        print(f"⬆️ Threshold increased: {threshold:.2f}")
+    elif key == 84:  # DOWN arrow
+        threshold = max(0.3, threshold - 0.05)
+        print(f"⬇️ Threshold decreased: {threshold:.2f}")
 
 video_capture.release()
 cv2.destroyAllWindows()
